@@ -11,9 +11,7 @@ including the loop over sliced bonds, so a sliced contraction crosses into Rust 
 tensors stay on the device.
 """
 
-import contextlib
 import functools
-import os
 
 import numpy as np
 import torch
@@ -64,30 +62,9 @@ def _device_spec(device):
     raise ValueError(f"the tenferro backend runs on cpu or cuda, not {device}")
 
 
-@contextlib.contextmanager
-def _keep_cpu_set():
-    """Give the calling thread back its CPU set when the block ends.
-
-    tenferro 0.12's CPU thread pool (threadteam 0.5) pins the thread that builds or enters it
-    to a single CPU. Threads started from it later inherit that one CPU: torch's and MKL's
-    workers, or the workers of a second engine (tensor4all/tenferro-rs#2597, fixed on
-    tenferro's main by threadteam 0.6).
-    """
-    if not hasattr(os, "sched_getaffinity"):
-        yield
-        return
-    saved = os.sched_getaffinity(0)
-    try:
-        yield
-    finally:
-        if os.sched_getaffinity(0) != saved:
-            os.sched_setaffinity(0, saved)
-
-
 @functools.lru_cache(maxsize=None)
 def _backend(spec, threads):
-    with _keep_cpu_set():
-        return _extension().Backend(spec, threads)
+    return _extension().Backend(spec, threads)
 
 
 def get_backend(device="cpu", threads=None):
@@ -264,10 +241,7 @@ def _run(program, result, tensors, ids, device, dtype=None, slicing=()):
         for value in values
     ]
     backend = get_backend(device)
-    with _keep_cpu_set():
-        factor, array = backend.run(
-            arrays, program.instrs, result, program.n_slots, list(slicing)
-        )
+    factor, array = backend.run(arrays, program.instrs, result, program.n_slots, list(slicing))
     return torch.from_numpy(array).to(device), factor, dtype
 
 

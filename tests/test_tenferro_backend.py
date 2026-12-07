@@ -192,8 +192,10 @@ def test_named_binary_operation_matches_torch(device):
     reason="needs artensor_tenferro and per-thread CPU affinity (Linux)",
 )
 def test_tenferro_leaves_the_callers_cpu_set_alone():
-    # tenferro 0.12 pins the thread that builds or enters its CPU pool to one CPU; threads that
-    # torch starts later would inherit it (tensor4all/tenferro-rs#2597).
+    # tenferro 0.12 (threadteam 0.5) left the thread that builds or enters its CPU pool pinned to
+    # one CPU, and threads that torch started later inherited it (tensor4all/tenferro-rs#2597).
+    # tenferro 0.13 (threadteam 0.6) gives the caller its CPU set back when each call returns;
+    # this test guards against a regression.
     from artensor import tenferro_backend
 
     before = os.sched_getaffinity(0)

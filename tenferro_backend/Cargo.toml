@@ -16,11 +16,11 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
 numpy = "0.30"
 num-complex = "0.4"
-tenferro-tensor = "0.12"
-tenferro-runtime = "0.12"
-tenferro-cpu = "0.12"
-tenferro-einsum = "0.12"
-tenferro-gpu = { version = "0.12", optional = true }
+tenferro-tensor = "0.13"
+tenferro-runtime = "0.13"
+tenferro-cpu = "0.13"
+tenferro-einsum = "0.13"
+tenferro-gpu = { version = "0.13", optional = true }
 
 [features]
 # CUDA execution (`Backend("cuda:N")`). At run time it needs an NVIDIA driver, the CUDA 12

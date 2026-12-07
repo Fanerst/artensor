@@ -198,9 +198,10 @@ fn around(shape: &[usize], axis: usize) -> [usize; 3] {
 /// `value` read as `[prefix, extent, suffix]` around `axis`, which a compact column-major
 /// layout takes as a relabeling, not a copy.
 ///
-/// tenferro's CUDA gather and concatenation have fast kernels up to rank 8 only; past that a
-/// general kernel decodes every axis of every element (tensor4all/tenferro-rs#2708), so every
-/// gather and concatenation here runs on three merged axes.
+/// tenferro 0.12's CUDA gather and concatenation had fast kernels up to rank 8 only; past that a
+/// general kernel decoded every axis of every element (tensor4all/tenferro-rs#2708). Since 0.13
+/// tenferro merges the operand axes itself (tensor4all/tenferro-rs#2727); merging them here too
+/// costs nothing and keeps every gather and concatenation on three axes.
 fn merged_read(value: &TensorValue, axis: usize) -> Result<TensorRead<'_>> {
     let shape = around(value.shape(), axis);
     let view = value

@@ -299,6 +299,21 @@ impl Device {
         }
     }
 
+    /// Hand the device memory this engine keeps cached back to the driver. Live tensors stay.
+    ///
+    /// On CUDA, tenferro keeps the blocks it frees for its own reuse. Its default allocator since
+    /// tenferro 0.14, a caching allocator over virtual memory, gives them back only when one of
+    /// its own allocations fails or when this runs, so until then torch in the same process and
+    /// other processes cannot use them. Under `TENFERRO_CUDA_ALLOCATOR=pool` this trims the pool
+    /// to nothing. The CPU engine needs nothing here.
+    pub fn empty_cache(&self) -> Result<()> {
+        match self {
+            Self::Cpu(_) => Ok(()),
+            #[cfg(feature = "cuda")]
+            Self::Cuda(engine) => Ok(engine.runtime().trim_pool(0)?),
+        }
+    }
+
     /// A host tensor on this device.
     pub fn upload(&mut self, host: Tensor) -> Result<Tensor> {
         match self {

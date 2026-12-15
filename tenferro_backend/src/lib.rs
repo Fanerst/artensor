@@ -68,6 +68,16 @@ impl Backend {
         format!("Backend({:?}, threads={})", self.spec, self.threads)
     }
 
+    /// Hand the device memory this backend keeps cached back to the driver.
+    ///
+    /// On CUDA, tenferro keeps the memory it frees for its own reuse, and torch (in this process
+    /// or another) cannot use it until it is handed back. Call this after tenferro's work, as
+    /// `torch.cuda.empty_cache()` does for torch's cache. Live tensors are not freed. On CPU it
+    /// does nothing.
+    fn empty_cache(&self) -> PyResult<()> {
+        self.device.empty_cache().map_err(runtime_error)
+    }
+
     /// Run `program` on `inputs` and return `(log10_factor, result)`.
     ///
     /// `inputs` are C-contiguous NumPy arrays of one dtype (complex64, complex128, float32 or

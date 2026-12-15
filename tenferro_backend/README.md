@@ -59,8 +59,10 @@ between NumPy and tenferro once, without reordering. A row-major array is used a
 column-major tensor with its axes reversed, and the program's axes and labels are mapped to
 match.
 
-The backend keeps one engine per device (`artensor.tenferro_backend.get_backend`). A CPU engine
-uses `torch.get_num_threads()` threads, so `torch.set_num_threads` sets both backends.
+The backend keeps one engine per device (`artensor.tenferro_backend.get_backend`), and
+`artensor.tenferro_backend.empty_cache()` hands their cached device memory back (see
+[GPU memory](#gpu-memory)). A CPU engine uses `torch.get_num_threads()` threads, so
+`torch.set_num_threads` sets both backends.
 
 tenferro's CPU workers pin themselves, one to a CPU, to CPUs of the calling process's CPU set,
 spread over its NUMA nodes (threadteam 0.6). Every process picks the same CPUs, and nothing
@@ -80,8 +82,8 @@ tensor4all/tenferro-rs#2597, so torch's next four 3072 × 3072 matmuls took 42 s
 - **Dtypes:** complex64, complex128, float32 and float64.
 - **GPUs:** CUDA contractions go through cuTENSOR. On a V100S (sm_70), the cuTENSOR 2 library
   tested here refuses to create a handle (`CUTENSOR_STATUS_NOT_SUPPORTED`), so use newer GPUs.
-  The tests ran on an A100 (tenferro 0.12) and on an RTX 5090 (tenferro 0.13), and the
-  benchmark also on an H800.
+  The tests ran on an A100 (tenferro 0.12 and 0.14) and on an RTX 5090 (tenferro 0.13), and
+  the benchmark also on an H800, and on the A100 and the RTX 5090 with tenferro 0.14.
 
 ## Performance
 
@@ -89,19 +91,21 @@ tensor4all/tenferro-rs#2597, so torch's next four 3072 × 3072 matmuls took 42 s
 circuit with 1,000 sparse-state amplitudes, on one artensor scheme (10^11.7 flops, largest
 tensor 2^30). The network is `data/n30m14` of
 [Fanerst/sampled-einsum](https://github.com/Fanerst/sampled-einsum) at commit c482b79. Each timed
-call starts from host tensors and ends with the result on the device, and the two backends run
-alternately in one process.
+call starts from host tensors and ends with the result on the device. The two backends run
+alternately in one process, and on CUDA each hands its cached device memory back after its call.
 
-On the CPU, with 16 threads of 2× Xeon Platinum 8268 and torch 2.5.1 (2026-12-07), both backends
-ran on the same 16 idle cores of one socket (`taskset -c`):
+On the CPU, with 16 threads of 2× Xeon Platinum 8268 and torch 2.5.1, both backends ran on the
+same 16 idle cores of one socket (`taskset -c`), tenferro 0.12 and 0.13 on 2026-12-07 and 0.14 on
+2026-12-14:
 
-| dtype | torch | tenferro 0.12 | tenferro 0.13 |
-|---|---|---|---|
-| complex64 | 40–42 s | 111–132 s | 46–48 s |
-| complex128 | 64–68 s | 208–226 s | 86 s |
+| dtype | torch | tenferro 0.12 | tenferro 0.13 | tenferro 0.14 |
+|---|---|---|---|---|
+| complex64 | 39–42 s | 111–132 s | 46–48 s | 33–34 s |
+| complex128 | 63–68 s | 208–226 s | 86 s | 67–69 s |
 
-tenferro 0.13 is 2.4–2.8× faster than 0.12 here and within 1.1–1.3× of torch. The amplitudes are
-the same in both versions and agree with torch's to 1e-6 (complex64) and 2e-15 (complex128).
+Against torch in the same runs, tenferro 0.14 took 0.86 times torch's time in complex64 and 1.07
+times in complex128; 0.13 took 1.1–1.2 and 1.3 times, and 0.12 about 3 times. In 0.14 the
+amplitudes agree with torch's to 1.1e-6 (complex64) and 2e-15 (complex128), as before.
 Without the CPU mask, while another user's job held CPUs 0–14 of that host, tenferro 0.13 took
 60–62 s in complex64: seven of its workers had pinned themselves to busy CPUs (see above).
 
@@ -114,9 +118,12 @@ On an A100 80GB PCIe, with tenferro 0.12 and torch 2.5.1 (2026-11-23):
 
 Most of that gap was tenferro 0.12's 4 GiB pool budget. Large intermediates were handed back to
 the driver at stream drains and mapped again by the next allocation: 7.9 s of a 9.6 s run
-(tensor4all/tenferro-rs#2706). With the budget raised to the device's size
-(tensor4all/tenferro-rs#2717), tenferro's main branch matched torch there, 0.86 s in complex64.
-tenferro 0.13 keeps up to 90% of the device by default; see [GPU memory](#gpu-memory).
+(tensor4all/tenferro-rs#2706). On the same machine with tenferro 0.14 (2026-12-15; driver
+535.54.03, CUDA 12.2, cuTENSOR 2.6.0), complex64 took 1.46 s against torch's 0.87 s, with either
+CUDA allocator (see [GPU memory](#gpu-memory)). The default one peaked at 27,083 MiB, like torch
+at 27,075 MiB, and the pool at 35,325 MiB. On another A100, with newer CUDA libraries (torch 2.15
+built for CUDA 13.2), the tenferro maintainers measured 0.72 s against torch's 0.89 s for 0.14, at
+torch's peak (tensor4all/tenferro-rs#3085).
 
 On an H800 80GB, with torch 2.14.1 and cuTENSOR 2.6.0 (2026-12-07), times of the second and
 third of three runs (the first adds one-time setup):
@@ -131,59 +138,67 @@ of torch; on its own it took 0.53–0.54 s. The H800's double-precision throughp
 fraction of the A100's, so complex128 is slow there on both backends, and tenferro is the faster
 one.
 
-On a 32 GB RTX 5090, with torch 2.14.1 and cuTENSOR 2.8.1 (2026-12-07), this scheme does not fit
-on tenferro. Its largest steps contract a 2^30 tensor (8 GiB in complex64) with a two-qubit gate
-or with a block of up to six qubits. One such step needs three times the tensor's size on torch.
-On tenferro 0.13 it needs three times for a gate and four times for a six-qubit block, so 32 GiB
-here; on tenferro 0.12, four and five times. These counts come from single steps on a 2^29
-tensor and include cuTENSOR's workspace, which depends on the cuTENSOR version: with cuTENSOR
-2.6.0 the six-qubit block needs 3.5 times on tenferro 0.13 (tensor4all/tenferro-rs#2706). So
-torch runs the complex64 case in 0.7–0.8 s with a peak of 24 GiB, while both tenferro versions
-run out of device memory, whatever the pool budget. Neither backend fits complex128.
+On a 32 GB RTX 5090, with torch 2.14.1 and cuTENSOR 2.8.1, this scheme fits on tenferro 0.14
+(2026-12-14). Its largest steps contract a 2^30 tensor (8 GiB in complex64) with a two-qubit gate
+or with a block of up to six qubits, and such a step needs three times the tensor's size on
+torch. tenferro 0.13 and 0.12 ran out of device memory here (2026-12-07): counting cuTENSOR's
+workspace, they needed four and five times the tensor's size for a six-qubit block. In complex64,
+times of the second and later runs:
+
+| | torch | tenferro 0.14 |
+|---|---|---|
+| each backend alone | 0.69 s | 0.59 s |
+| alternating in one process | 0.68 s | 0.65–0.70 s |
+| peak device memory (nvidia-smi) | 27,152 MiB | 27,140 MiB |
+
+Alternating costs tenferro 0.06–0.11 s per call. About 0.04 s of that is mapping its memory
+again after handing it back (see [GPU memory](#gpu-memory)): on its own, with `empty_cache()`
+after every call, it took 0.63 s. The amplitudes agree with torch's to 1.2e-6, relative to the
+largest. Neither backend fits complex128. The first tenferro call on a machine also compiles
+tenferro's CUDA kernels, about a minute, and later processes reuse them from
+`~/.cache/tenferro`.
 
 ## GPU memory
 
-tenferro allocates device memory from a CUDA memory pool and keeps what it frees there for
-reuse. The pool gives idle memory back to the driver only when the device is synchronized, and
-only what is above its budget: `TENFERRO_CUDA_POOL_RELEASE_MIB`, in MiB, by default 90% of the
-device's memory (tensor4all/tenferro-rs#2795). tenferro 0.13's own calls do not trigger that
-release. So after a call the pool keeps the call's peak footprint, whatever the budget, until
-something synchronizes the device.
+tenferro keeps the device memory it frees for its own reuse. Since tenferro 0.14 its CUDA
+allocator is a caching allocator over the driver's virtual memory API, like torch's with
+expandable segments (tensor4all/tenferro-rs#3030). It gives cached memory back to the driver only
+when one of its own allocations fails, or when asked:
 
-On an RTX 5090, a tenferro 0.13 call that contracted a 4 GiB tensor left 16 GiB in the pool, and
-two more tenferro calls left it there. `torch.cuda.synchronize()` then brought it down to 4 GiB
-with a budget of 0, and left it at 16 GiB with the default budget. (tenferro 0.12 gave memory
-back down to its 4 GiB budget at its next call.)
+```python
+from artensor import tenferro_backend
 
-torch in the same process could still use that memory. On an H800 with 52.5 GiB free and 26 GiB
-idle in tenferro's pool, torch allocated 72 GiB in 4 GiB tensors, and the pool's idle memory
-went to torch; a single 68.5 GiB allocation failed, though. So when torch or another process
-runs out of memory after tenferro's calls, set a lower budget before the first tenferro call,
-and call `torch.cuda.synchronize()` in tenferro's process after its calls:
-
-```bash
-export TENFERRO_CUDA_POOL_RELEASE_MIB=4096
+tenferro_backend.empty_cache()  # every tenferro backend; empty_cache("cuda:1") for one device
 ```
 
-The pool always keeps at least 256 MiB. A low budget costs time, since each call after a release
-maps its memory again: on the H800, with the device synchronized before each call, a budget of
-4096 made the complex64 benchmark take 0.60 s instead of 0.53 s. In the other direction, call
-`torch.cuda.empty_cache()` after torch's work, so that tenferro can use the memory torch has
-cached.
+Until then torch cannot use that memory, in the same process or in another one. So call
+`empty_cache()` after tenferro's work when torch needs the memory, as `torch.cuda.empty_cache()`
+does in the other direction; [`bench_backends.py`](bench_backends.py) does both between its calls.
+On the RTX 5090 above, tenferro held 25.9 GiB after a call of the benchmark, and without
+`empty_cache()` torch's next call ran out of memory; with it, every call ran. `empty_cache()`
+frees no live tensor, and the next tenferro call maps its memory again. On the benchmark that
+cost 0.04 s on the RTX 5090 (0.63 s instead of 0.59 s), but 0.56 s on the A100 with driver 535
+(2.02 s instead of 1.46 s). `empty_cache()` itself took about 33 ms for 6 GiB on the RTX 5090.
+
+Setting `TENFERRO_CUDA_ALLOCATOR=pool` before the first CUDA backend opens brings back tenferro
+0.13's memory pool. torch could use that pool's idle memory (tenferro 0.13 on an H800), but on
+the RTX 5090 the pool ran out of memory in one of nine calls of the benchmark run on its own. The pool's budget,
+`TENFERRO_CUDA_POOL_RELEASE_MIB`, applies only to the pool; the default allocator ignores it.
 
 ## Versions
 
-The crate builds against tenferro 0.13 from crates.io (released 2026-12-05). For this backend,
-0.13 brings, among other changes:
+The crate builds against tenferro 0.14 from crates.io (released 2026-12-14). For this backend, 0.14
+brings, among other changes:
 
-- threadteam 0.6: the calling thread is no longer left on one CPU (tensor4all/tenferro-rs#2597);
-- no one-thread copy in CPU einsum with large results (tensor4all/tenferro-rs#2716);
-- strided operands read in place on CUDA (tensor4all/tenferro-rs#2721), and the axes of CUDA
-  gathers and concatenations merged before dispatch (tensor4all/tenferro-rs#2727; the backend
-  merges them as well);
-- no stream drain per CUDA launch (tensor4all/tenferro-rs#2667);
-- a CUDA pool budget of 90% of the device, and an explicit `TENFERRO_CUDA_POOL_RELEASE_MIB` up
-  to the device's memory (tensor4all/tenferro-rs#2795, tensor4all/tenferro-rs#2717).
+- the caching allocator of [GPU memory](#gpu-memory) as the CUDA default
+  (tensor4all/tenferro-rs#3030, tensor4all/tenferro-rs#3085);
+- cuTENSOR workspaces sized and borrowed per call (tensor4all/tenferro-rs#3010,
+  tensor4all/tenferro-rs#3032), the larger of a contraction's workspace and output allocated first
+  (tensor4all/tenferro-rs#3096, tensor4all/tenferro-rs#3085), and binary contractions whose output
+  lists the operands' free axes in swapped order written without a transposed copy
+  (tensor4all/tenferro-rs#3085).
+
+Together they let the benchmark fit a 32 GB GPU, where it now runs faster than torch.
 
 A build is tied to its tenferro version: after pulling a new artensor, run the `pip install`
 above again.

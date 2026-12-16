@@ -11,14 +11,13 @@ including the loop over sliced bonds, so a sliced contraction crosses into Rust 
 tensors stay on the device.
 """
 
-import functools
-
 import numpy as np
 import torch
 
 __all__ = [
     "available",
     "get_backend",
+    "empty_cache",
     "tensor_contraction",
     "tensor_contraction_sparse",
     "sliced_contraction",
@@ -62,9 +61,15 @@ def _device_spec(device):
     raise ValueError(f"the tenferro backend runs on cpu or cuda, not {device}")
 
 
-@functools.lru_cache(maxsize=None)
+# One backend per (device, threads), created on first use and kept for the process.
+_backends = {}
+
+
 def _backend(spec, threads):
-    return _extension().Backend(spec, threads)
+    key = (spec, threads)
+    if key not in _backends:
+        _backends[key] = _extension().Backend(spec, threads)
+    return _backends[key]
 
 
 def get_backend(device="cpu", threads=None):
@@ -79,6 +84,22 @@ def get_backend(device="cpu", threads=None):
     elif threads is None:
         threads = torch.get_num_threads()
     return _backend(spec, int(threads))
+
+
+def empty_cache(device=None):
+    """Hand the device memory tenferro keeps cached back to the driver.
+
+    tenferro keeps the device memory it frees for its own reuse. Since tenferro 0.14, torch, in
+    this process or another, cannot use that memory until it is handed back, so call this after
+    tenferro's work and before torch needs the memory, as ``torch.cuda.empty_cache()`` does for
+    torch's cache. It covers the backends of ``device``, or every backend created so far when
+    ``device`` is None. Live tensors are not freed, and the next tenferro call maps its memory
+    again. On CPU it does nothing.
+    """
+    spec = None if device is None else _device_spec(device)
+    for (backend_spec, _), backend in _backends.items():
+        if spec is None or backend_spec == spec:
+            backend.empty_cache()
 
 
 def _labels(operation):

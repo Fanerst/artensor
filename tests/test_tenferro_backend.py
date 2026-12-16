@@ -187,6 +187,42 @@ def test_named_binary_operation_matches_torch(device):
     assert_close(result, expected, torch.complex128)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_backends_work_after_empty_cache(device):
+    from artensor import tenferro_backend
+
+    tensors = {
+        0: torch.randn(64, 32, dtype=torch.float64, device=device),
+        1: torch.randn(32, 16, dtype=torch.float64, device=device),
+    }
+    scheme = [((0, 1), "ab,bc->ac")]
+    expected = tensors[0] @ tensors[1]
+    first = tensor_contraction(tensors, scheme, backend="tenferro")
+    tenferro_backend.empty_cache(device)
+    tenferro_backend.empty_cache()
+    second = tensor_contraction(tensors, scheme, backend="tenferro")
+    assert_close(first, expected, torch.float64)
+    assert_close(second, expected, torch.float64)
+
+
+@pytest.mark.skipif("cuda" not in DEVICES, reason="needs a CUDA build of artensor_tenferro and a GPU")
+def test_empty_cache_hands_cuda_memory_back():
+    # tenferro keeps the device memory it frees cached, and since tenferro 0.14 torch cannot use
+    # it; empty_cache hands it back. Here at least the two 128 MiB operands' blocks come back.
+    from artensor import tenferro_backend
+
+    n = 4096
+    tensors = {k: torch.randn(n, n, dtype=torch.float64, device="cuda") for k in (0, 1)}
+    result = tensor_contraction(tensors, [((0, 1), "ab,bc->ac")], backend="tenferro")
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    before = torch.cuda.mem_get_info()[0]
+    tenferro_backend.empty_cache("cuda")
+    after = torch.cuda.mem_get_info()[0]
+    assert after - before >= 2 * n * n * 8
+    assert torch.allclose(result, tensors[0] @ tensors[1], rtol=1e-9, atol=1e-9)
+
+
 @pytest.mark.skipif(
     artensor_tenferro is None or not hasattr(os, "sched_getaffinity"),
     reason="needs artensor_tenferro and per-thread CPU affinity (Linux)",

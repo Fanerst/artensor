@@ -24,10 +24,10 @@ Usage, from the artensor repository with the extension installed:
     python tenferro_backend/bench_backends.py DATA_DIR --device cuda --dtype complex64
     python tenferro_backend/bench_backends.py DATA_DIR --device cpu --threads 16
 
-On CUDA the two backends share the device. torch's cached blocks are handed back with
-`torch.cuda.empty_cache()` after each call. tenferro's pool gives back only what is above its
-budget, when the device is synchronized before each call (see README.md): set
-`TENFERRO_CUDA_POOL_RELEASE_MIB` lower if torch runs out of memory.
+On CUDA the two backends share the device, so each hands its cached blocks back after its call:
+torch with `torch.cuda.empty_cache()` after every call, and tenferro with
+`artensor.tenferro_backend.empty_cache()` when torch runs too (see README.md). A tenferro-only
+run keeps tenferro's cache between calls.
 """
 
 import argparse
@@ -64,6 +64,7 @@ from artensor import (  # noqa: E402
     contraction_scheme_sparse,
     tensor_contraction_sparse,
 )
+from artensor import tenferro_backend  # noqa: E402
 
 SC_TARGET = 30
 dtype = {"complex64": torch.complex64, "complex128": torch.complex128}[args.dtype]
@@ -160,7 +161,10 @@ for k in range(1, args.repeats + 1):
                 line[f"max_rel_diff_vs_{first}"] = float(diff)
         del ts, out
         if dev.type == "cuda":
-            # torch's caching allocator would otherwise keep its blocks from tenferro.
+            # Each allocator keeps its cached blocks from the other: torch's always, and
+            # tenferro's since tenferro 0.14.
             torch.cuda.empty_cache()
+            if backend == "tenferro" and len(backends) > 1:
+                tenferro_backend.empty_cache(dev)
             line["device_free_gib"] = round(torch.cuda.mem_get_info(dev)[0] / 2**30, 1)
         print(json.dumps(line), flush=True)
